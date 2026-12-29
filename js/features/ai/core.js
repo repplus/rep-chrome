@@ -1,4 +1,5 @@
 // AI Core Module - Generic LLM wrapper and provider abstraction
+import { redactMessages, redactPrompt, redactWithSystem } from './redact.js';
 
 export function getAISettings() {
     const provider = localStorage.getItem('ai_provider') || 'anthropic';
@@ -22,7 +23,7 @@ export function getAISettings() {
     return {
         provider: 'anthropic',
         apiKey: localStorage.getItem('anthropic_api_key') || '',
-        model: localStorage.getItem('anthropic_model') || 'claude-sonnet-4-5-20250929'
+        model: localStorage.getItem('anthropic_model') || 'claude-opus-5-6'
     };
 }
 
@@ -120,7 +121,10 @@ export function saveAISettings(provider, apiKey, model) {
     }
 }
 
-export async function streamExplanation(apiKey, model, request, onUpdate, provider = 'anthropic') {
+// Callers use the three functions below, never a provider function directly:
+// this is where credentials are masked before anything leaves the browser.
+export async function streamExplanation(apiKey, model, prompt, onUpdate, provider = 'anthropic') {
+    const request = redactPrompt(prompt);
     if (provider === 'gemini') {
         return streamExplanationFromGemini(apiKey, model, request, onUpdate);
     }
@@ -130,7 +134,8 @@ export async function streamExplanation(apiKey, model, request, onUpdate, provid
     return streamExplanationFromClaude(apiKey, model, request, onUpdate);
 }
 
-export async function streamExplanationWithSystem(apiKey, model, systemPrompt, userPrompt, onUpdate, provider = 'anthropic') {
+export async function streamExplanationWithSystem(apiKey, model, system, user, onUpdate, provider = 'anthropic') {
+    const { system: systemPrompt, user: userPrompt } = redactWithSystem(system, user);
     if (provider === 'gemini') {
         return streamExplanationFromGeminiWithSystem(apiKey, model, systemPrompt, userPrompt, onUpdate);
     }
@@ -144,11 +149,12 @@ export async function streamExplanationWithSystem(apiKey, model, systemPrompt, u
  * Stream chat with proper message history (rolling context)
  * @param {string} apiKey - API key
  * @param {string} model - Model name
- * @param {Array} messages - Array of { role: 'system'|'user'|'assistant', content: string }
+ * @param {Array} chat - Array of { role: 'system'|'user'|'assistant', content: string }
  * @param {Function} onUpdate - Callback for streaming updates
  * @param {string} provider - Provider name ('anthropic', 'gemini', 'local')
  */
-export async function streamChatWithMessages(apiKey, model, messages, onUpdate, provider = 'anthropic') {
+export async function streamChatWithMessages(apiKey, model, chat, onUpdate, provider = 'anthropic') {
+    const messages = redactMessages(chat);
     if (provider === 'gemini') {
         return streamChatFromGeminiWithMessages(apiKey, model, messages, onUpdate);
     }
@@ -158,120 +164,108 @@ export async function streamChatWithMessages(apiKey, model, messages, onUpdate, 
     return streamChatFromClaudeWithMessages(apiKey, model, messages, onUpdate);
 }
 
-export async function streamExplanationFromClaude(apiKey, model, request, onUpdate) {
-    const systemPrompt = "You are an expert security researcher and web developer. Explain the following HTTP request in detail, highlighting interesting parameters, potential security implications, and what this request is likely doing. Be concise but thorough.";
+// Claude thinks before answering on current models, and thinking counts towards
+// max_tokens, so a low cap can end the reply before any text is produced.
+const CLAUDE_MAX_TOKENS = 16000;
+
+// Models that accept server-side refusal fallbacks
+const CLAUDE_FALLBACK_MODELS = /^claude-(fable-5-[12]|opus-5(-[56])?|sonnet-5-[56])$/;
+
+/**
+ * Send a streaming request to the Claude Messages API.
+ * Calls onUpdate with the full text so far and resolves with the final text.
+ */
+async function streamClaude(apiKey, model, system, messages, onUpdate) {
+    const headers = {
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+        'content-type': 'application/json',
+        'anthropic-dangerous-direct-browser-access': 'true'
+    };
+    const body = { model, max_tokens: CLAUDE_MAX_TOKENS, stream: true, messages };
+    if (system) body.system = system;
+
+    // Security prompts can trigger a refusal; let the API retry on another model
+    if (CLAUDE_FALLBACK_MODELS.test(model)) {
+        headers['anthropic-beta'] = 'server-side-fallback-2026-07-01';
+        body.fallbacks = 'default';
+    }
 
     const response = await fetch('https://api.anthropic.com/v1/messages', {
         method: 'POST',
-        headers: {
-            'x-api-key': apiKey,
-            'anthropic-version': '2023-06-01',
-            'content-type': 'application/json',
-            'anthropic-dangerous-direct-browser-access': 'true'
-        },
-        body: JSON.stringify({
-            model: model,
-            max_tokens: 1024,
-            system: systemPrompt,
-            stream: true,
-            messages: [
-                { role: 'user', content: `Explain this HTTP request:\n\n${request}` }
-            ]
-        })
+        headers,
+        body: JSON.stringify(body)
     });
 
     if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error?.message || 'Failed to communicate with Anthropic API');
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(errorData.error?.message || `Anthropic API error (HTTP ${response.status})`);
     }
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
+    let buffer = '';
     let fullText = '';
+    let stopReason = null;
+
+    const handleLine = (line) => {
+        if (!line.startsWith('data:')) return;
+
+        let data;
+        try {
+            data = JSON.parse(line.slice(5));
+        } catch (e) {
+            return;
+        }
+
+        if (data.type === 'error') {
+            throw new Error(data.error?.message || 'Anthropic API stream error');
+        }
+        if (data.type === 'message_delta' && data.delta?.stop_reason) {
+            stopReason = data.delta.stop_reason;
+        }
+        if (data.type === 'content_block_delta' && data.delta?.type === 'text_delta') {
+            fullText += data.delta.text;
+            onUpdate(fullText);
+        }
+    };
 
     while (true) {
         const { done, value } = await reader.read();
+        buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+
+        // A network chunk can end mid-line: keep the unfinished part for the next read
+        const lines = buffer.split('\n');
+        buffer = done ? '' : lines.pop();
+        lines.forEach(handleLine);
+
         if (done) break;
+    }
 
-        const chunk = decoder.decode(value, { stream: true });
-        const lines = chunk.split('\n');
-
-        for (const line of lines) {
-            if (line.startsWith('data: ')) {
-                const dataStr = line.slice(6);
-                if (dataStr === '[DONE]') continue;
-
-                try {
-                    const data = JSON.parse(dataStr);
-                    if (data.type === 'content_block_delta' && data.delta.text) {
-                        fullText += data.delta.text;
-                        onUpdate(fullText);
-                    }
-                } catch (e) {
-                    // Ignore parse errors for incomplete chunks
-                }
-            }
-        }
+    if (stopReason === 'refusal') {
+        const notice = '⚠️ Claude declined this request.';
+        fullText = fullText ? `${fullText}\n\n${notice}` : notice;
+        onUpdate(fullText);
+    } else if (stopReason === 'max_tokens') {
+        fullText += '\n\n⚠️ Response was cut off at the token limit.';
+        onUpdate(fullText);
     }
 
     return fullText;
 }
 
+export async function streamExplanationFromClaude(apiKey, model, request, onUpdate) {
+    const systemPrompt = "You are an expert security researcher and web developer. Explain the following HTTP request in detail, highlighting interesting parameters, potential security implications, and what this request is likely doing. Be concise but thorough.";
+
+    return streamClaude(apiKey, model, systemPrompt, [
+        { role: 'user', content: `Explain this HTTP request:\n\n${request}` }
+    ], onUpdate);
+}
+
 export async function streamExplanationFromClaudeWithSystem(apiKey, model, systemPrompt, userPrompt, onUpdate) {
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        headers: {
-            'x-api-key': apiKey,
-            'anthropic-version': '2023-06-01',
-            'content-type': 'application/json',
-            'anthropic-dangerous-direct-browser-access': 'true'
-        },
-        body: JSON.stringify({
-            model: model,
-            max_tokens: 2048,
-            system: systemPrompt,
-            stream: true,
-            messages: [
-                { role: 'user', content: userPrompt }
-            ]
-        })
-    });
-
-    if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error?.message || 'Failed to communicate with Anthropic API');
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let fullText = '';
-
-    while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        const chunk = decoder.decode(value, { stream: true });
-        const lines = chunk.split('\n');
-
-        for (const line of lines) {
-            if (line.startsWith('data: ')) {
-                const dataStr = line.slice(6).trim();
-                if (!dataStr || dataStr === '[DONE]') continue;
-
-                try {
-                    const data = JSON.parse(dataStr);
-                    if (data.type === 'content_block_delta' && data.delta && data.delta.text) {
-                        fullText += data.delta.text;
-                        onUpdate(fullText);
-                    }
-                } catch (e) {
-                    // Ignore parse errors for incomplete chunks
-                }
-            }
-        }
-    }
-
-    return fullText;
+    return streamClaude(apiKey, model, systemPrompt, [
+        { role: 'user', content: userPrompt }
+    ], onUpdate);
 }
 
 /**
@@ -281,59 +275,8 @@ export async function streamChatFromClaudeWithMessages(apiKey, model, messages, 
     // Separate system message from conversation messages
     const systemMessage = messages.find(m => m.role === 'system');
     const conversationMessages = messages.filter(m => m.role !== 'system');
-    
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        headers: {
-            'x-api-key': apiKey,
-            'anthropic-version': '2023-06-01',
-            'content-type': 'application/json',
-            'anthropic-dangerous-direct-browser-access': 'true'
-        },
-        body: JSON.stringify({
-            model: model,
-            max_tokens: 4096,
-            system: systemMessage?.content || '',
-            stream: true,
-            messages: conversationMessages
-        })
-    });
 
-    if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error?.message || 'Failed to communicate with Anthropic API');
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let fullText = '';
-
-    while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        const chunk = decoder.decode(value, { stream: true });
-        const lines = chunk.split('\n');
-
-        for (const line of lines) {
-            if (line.startsWith('data: ')) {
-                const dataStr = line.slice(6).trim();
-                if (!dataStr || dataStr === '[DONE]') continue;
-
-                try {
-                    const data = JSON.parse(dataStr);
-                    if (data.type === 'content_block_delta' && data.delta && data.delta.text) {
-                        fullText += data.delta.text;
-                        onUpdate(fullText);
-                    }
-                } catch (e) {
-                    // Ignore parse errors for incomplete chunks
-                }
-            }
-        }
-    }
-
-    return fullText;
+    return streamClaude(apiKey, model, systemMessage?.content, conversationMessages, onUpdate);
 }
 
 /**

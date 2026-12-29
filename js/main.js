@@ -21,6 +21,13 @@ import { setupAIFeatures } from './features/ai/index.js';
 import { setupLLMChat } from './features/llm-chat/index.js';
 import { handleSendRequest } from './network/handler.js';
 import { initSearch } from './search/index.js';
+import { setupScope } from './features/scope/index.js';
+import { setupPassiveAnalysis } from './features/passive/index.js';
+import { setupAccessControl } from './features/access-control/index.js';
+import { setupJwtEditor } from './features/jwt/index.js';
+import { setupGraphqlView } from './features/graphql/index.js';
+import { isInScope } from './core/utils/scope.js';
+import { setupSiteMap, isSiteMapActive, toggleAllSiteMapNodes } from './features/site-map/index.js';
 
 // UI Modules
 import { setupBlockControls } from './ui/block-controls.js';
@@ -40,6 +47,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Initialize Features
     initTheme();
+    setupScope(); // Before any capture starts
+    setupPassiveAnalysis();
     initMultiTabCapture();
     initExtractorUI();
     setupBulkReplay();
@@ -84,6 +93,7 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     setupNetworkListener((request) => {
+        if (!isInScope(request.request.url, state.scope)) return;
         if (state.blockRequests) {
             const hasActiveList = state.requests.length > 0;
             const hasQueued = state.blockedQueue.length > 0;
@@ -110,6 +120,10 @@ document.addEventListener('DOMContentLoaded', () => {
     setupBlockControls(processCapturedRequest);
     setupFilters();
     setupSidebar();
+    setupSiteMap();
+    setupAccessControl();
+    setupJwtEditor();
+    setupGraphqlView();
     setupViewTabs();
     initPreviewControls();
     setupRawRequestEditor(elements.rawRequestInput, elements.sendBtn);
@@ -168,7 +182,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Toggle Groups
     if (elements.toggleGroupsBtn) {
-        elements.toggleGroupsBtn.addEventListener('click', toggleAllGroups);
+        elements.toggleGroupsBtn.addEventListener('click', () => {
+            if (isSiteMapActive()) toggleAllSiteMapNodes();
+            else toggleAllGroups();
+        });
     }
 
     // Toggle Objects (for JSON responses)

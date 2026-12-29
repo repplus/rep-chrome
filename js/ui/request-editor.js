@@ -2,6 +2,7 @@
 import { escapeHtml } from '../core/utils/dom.js';
 import { state, actions } from '../core/state.js';
 import { highlightHTTP } from '../core/utils/network.js';
+import { formatJson, isJson } from '../core/utils/json-text.js';
 import { generateHexView } from './hex-view.js';
 import { generateJsonView } from './json-view.js';
 import { events, EVENT_NAMES } from '../core/events.js';
@@ -90,12 +91,7 @@ function getOriginalRequestContent(requestIndex) {
     // Body
     if (request.request.postData && request.request.postData.text) {
         let bodyText = request.request.postData.text;
-        try {
-            const jsonBody = JSON.parse(bodyText);
-            bodyText = JSON.stringify(jsonBody, null, 2);
-        } catch (e) {
-            // Not JSON or invalid JSON, use as-is
-        }
+        if (isJson(bodyText)) bodyText = formatJson(bodyText);
         rawText += '\n\n' + bodyText;
     }
     
@@ -159,6 +155,49 @@ function restoreEditorState(requestIndex) {
     return null;
 }
 
+/**
+ * Show a request that was never captured. Nothing is sent.
+ * @param {string} rawText - Raw HTTP request
+ */
+export function showUnsentRequest(rawText, useHttps) {
+    // Keep the edits of the request that is on screen now
+    if (lastSelectedRequestIndex !== -1) saveEditorState(lastSelectedRequestIndex);
+    lastSelectedRequestIndex = -1;
+    actions.request.select(null, -1);
+
+    state.requestHistory = [];
+    state.historyIndex = -1;
+    actions.history.add(rawText, useHttps);
+    state.undoStack = [rawText];
+    state.redoStack = [];
+    state.regularRequestBaseline = null;
+    state.currentResponse = null;
+
+    elements.useHttpsCheckbox.checked = useHttps;
+    events.emit(EVENT_NAMES.UI_UPDATE_REQUEST_CONTENT, { text: rawText, highlighted: highlightHTTP(rawText) });
+    events.emit(EVENT_NAMES.UI_UPDATE_RESPONSE_VIEW, { content: '' });
+    events.emit(EVENT_NAMES.UI_UPDATE_HISTORY_BUTTONS);
+}
+
+/**
+ * Replace the request text on behalf of the user, as one step that can be undone.
+ */
+export function replaceRequestContent(rawText) {
+    const before = elements.rawRequestInput.innerText;
+    // Typing is saved with a delay, so the last edit may not be in the stack yet
+    if (state.undoStack.at(-1) !== before) state.undoStack.push(before);
+    state.undoStack.push(rawText);
+    state.redoStack = [];
+    actions.history.add(rawText, elements.useHttpsCheckbox.checked);
+
+    events.emit(EVENT_NAMES.UI_UPDATE_REQUEST_CONTENT, { text: rawText, highlighted: highlightHTTP(rawText) });
+    const textarea = document.getElementById('raw-request-textarea');
+    if (textarea) textarea.value = rawText;
+    const view = document.querySelector('.view-tab.active[data-pane="request"]')?.dataset.view;
+    if (view === 'hex') switchRequestView('hex');
+    events.emit(EVENT_NAMES.UI_UPDATE_HISTORY_BUTTONS);
+}
+
 export function selectRequest(index) {
     // Validate index and request exists
     if (index < 0 || index >= state.requests.length) {
@@ -214,12 +253,7 @@ export function selectRequest(index) {
         // Body
         if (state.selectedRequest.request.postData && state.selectedRequest.request.postData.text) {
             let bodyText = state.selectedRequest.request.postData.text;
-            try {
-                const jsonBody = JSON.parse(bodyText);
-                bodyText = JSON.stringify(jsonBody, null, 2);
-            } catch (e) {
-                // Not JSON or invalid JSON, use as-is
-            }
+            if (isJson(bodyText)) bodyText = formatJson(bodyText);
             rawText += '\n\n' + bodyText;
         }
 
@@ -351,7 +385,8 @@ export function setupRawRequestEditor(rawRequestInput, sendBtn) {
     // Sync textarea to main input
     rawReqTextarea.addEventListener('input', () => {
         if (rawRequestInput) {
-            rawRequestInput.innerText = rawReqTextarea.value;
+            // Not innerText: it makes <br> elements, and those are lost when a hidden editor is read
+            rawRequestInput.textContent = rawReqTextarea.value;
         }
     });
 
@@ -385,6 +420,7 @@ export function initLayoutToggle(layoutToggleBtn) {
 }
 
 export function switchRequestView(view) {
+    const previous = document.querySelector('.view-tab.active[data-pane="request"]')?.dataset.view;
     events.emit(EVENT_NAMES.UI_VIEW_SWITCHED, { pane: 'request', view });
     // Update Tabs
     document.querySelectorAll('.view-tab[data-pane="request"]').forEach(t => {
@@ -395,10 +431,11 @@ export function switchRequestView(view) {
     const viewElements = {
         'pretty': elements.reqViewPretty || document.getElementById('req-view-pretty'),
         'raw': elements.reqViewRaw || document.getElementById('req-view-raw'),
-        'hex': elements.reqViewHex || document.getElementById('req-view-hex')
+        'hex': elements.reqViewHex || document.getElementById('req-view-hex'),
+        'graphql': document.getElementById('req-view-graphql')
     };
     
-    ['pretty', 'raw', 'hex'].forEach(v => {
+    ['pretty', 'raw', 'hex', 'graphql'].forEach(v => {
         const el = viewElements[v];
         if (el) {
             el.style.display = v === view ? 'flex' : 'none';
@@ -418,21 +455,18 @@ export function switchRequestView(view) {
         content = rawInput.innerText;
     }
 
+    const textarea = elements.rawRequestTextarea || document.getElementById('raw-request-textarea');
+    // Only the raw view edits the textarea. In other views it is stale and must not replace the request.
+    if (previous === 'raw' && view !== 'raw' && textarea && textarea.value !== content) {
+        content = textarea.value;
+        events.emit('ui:update-request-content', { text: content, highlighted: highlightHTTP(content) });
+    }
+
     if (view === 'raw') {
-        const textarea = elements.rawRequestTextarea || document.getElementById('raw-request-textarea');
         if (textarea) textarea.value = content;
     } else if (view === 'hex') {
         const hexDisplay = elements.reqHexDisplay || document.getElementById('req-hex-display');
         if (hexDisplay) hexDisplay.textContent = generateHexView(content);
-    } else if (view === 'pretty') {
-        // Ensure pretty view is up to date if coming from raw
-        const textarea = elements.rawRequestTextarea || document.getElementById('raw-request-textarea');
-        if (textarea && textarea.value !== content) {
-            events.emit('ui:update-request-content', {
-                text: textarea.value,
-                highlighted: highlightHTTP(textarea.value)
-            });
-        }
     }
 }
 

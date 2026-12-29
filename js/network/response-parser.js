@@ -1,4 +1,5 @@
 // Response Parser Module - Formats and processes HTTP responses
+import { formatJson, hasLongNumber } from '../core/utils/json-text.js';
 
 /**
  * Formats a response object into a raw HTTP response string
@@ -26,7 +27,7 @@ export function formatRawResponse(result) {
     const body = result.body ?? '';
     try {
         const json = JSON.parse(body);
-        rawResponse += JSON.stringify(json, null, 2);
+        rawResponse += hasLongNumber(body) ? formatJson(body) : JSON.stringify(json, null, 2);
     } catch (e) {
         rawResponse += body;
     }

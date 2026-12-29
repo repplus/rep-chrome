@@ -1,5 +1,6 @@
 // AI Explanation Module - Request explanation functionality
 import { getAISettings, streamExplanation } from './core.js';
+import { errorHtml, renderMarkdown } from './render.js';
 
 /**
  * Handles AI explanation request
@@ -38,14 +39,10 @@ export async function handleAIExplanation(promptPrefix, content, explanationModa
     try {
         await streamExplanation(apiKey, model, promptPrefix + "\n\n" + content, (text) => {
             if (onTextUpdate) onTextUpdate(text);
-            if (typeof marked !== 'undefined') {
-                explanationContent.innerHTML = marked.parse(text);
-            } else {
-                explanationContent.innerHTML = `<pre style="white-space: pre-wrap; font-family: sans-serif;">${text}</pre>`;
-            }
+            explanationContent.innerHTML = renderMarkdown(text);
         }, provider);
     } catch (error) {
-        explanationContent.innerHTML = `<div style="color: var(--error-color); padding: 20px;">Error: ${error.message}</div>`;
+        explanationContent.innerHTML = errorHtml(`Error: ${error.message}`);
     }
 }
 

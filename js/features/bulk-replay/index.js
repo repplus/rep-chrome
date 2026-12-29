@@ -1,5 +1,8 @@
 // Bulk Replay Logic
 import { state } from '../../core/state.js';
+import { parseRequest } from '../../network/capture.js';
+import { sendRequest, ensureSendPermission } from '../../network/request-sender.js';
+import { formatRawResponse } from '../../network/response-parser.js';
 import { elements } from '../../ui/main-ui.js';
 import { generateAttackRequests } from './engine.js';
 import { formatBytes } from '../../core/utils/format.js';
@@ -403,6 +406,11 @@ export function setupBulkReplay() {
             }
         }
 
+        if (!await ensureSendPermission()) {
+            alert('Permission to send requests was not granted.');
+            return;
+        }
+
         bulkConfigModal.style.display = 'none';
 
         let baselineResponse = elements.rawResponseDisplay.textContent || '';
@@ -428,7 +436,6 @@ export function setupBulkReplay() {
 
         const bulkResults = [];
         const useHttps = document.getElementById('use-https').checked;
-        const scheme = useHttps ? 'https' : 'http';
 
         let completed = 0;
         const total = attackRequests.length;
@@ -477,20 +484,7 @@ export function setupBulkReplay() {
                     if (result.error) {
                         elements.rawResponseDisplay.textContent = result.error;
                     } else {
-                        let rawResponse = `HTTP/1.1 ${result.status} ${result.statusText}\n`;
-                        if (result.headers) {
-                            result.headers.forEach((val, key) => {
-                                rawResponse += `${key}: ${val}\n`;
-                            });
-                        }
-                        rawResponse += '\n';
-
-                        try {
-                            const json = JSON.parse(result.responseBody);
-                            rawResponse += JSON.stringify(json, null, 2);
-                        } catch (e) {
-                            rawResponse += result.responseBody;
-                        }
+                        const rawResponse = formatRawResponse({ ...result, body: result.responseBody });
 
                         if (elements.showDiffCheckbox && elements.showDiffCheckbox.checked && baselineResponse.trim() && typeof Diff !== 'undefined') {
                             elements.rawResponseDisplay.innerHTML = renderDiff(baselineResponse, rawResponse);
@@ -504,86 +498,22 @@ export function setupBulkReplay() {
             const startTime = performance.now();
 
             try {
-                // We duplicate parse logic here or import it. 
-                // Since this is inside the loop and needs to be fast, and slightly different (no UI update), we can keep it or import `parseRequest` from network.js
-                // But `parseRequest` in network.js is designed for the main editor.
-                // Let's just use fetch directly as in original code for now to minimize risk.
-
-                const lines = requestContent.split('\n');
-                if (lines.length === 0) throw new Error('No content');
-
-                const requestLine = lines[0].trim();
-                const reqLineParts = requestLine.split(' ');
-                if (reqLineParts.length < 2) throw new Error('Invalid Request Line');
-
-                const method = reqLineParts[0].toUpperCase();
-                const path = reqLineParts[1];
-
-                let headers = {};
-                let bodyLines = [];
-                let isBody = false;
-                let host = '';
-
-                for (let j = 1; j < lines.length; j++) {
-                    const line = lines[j];
-                    if (!isBody) {
-                        if (line.trim() === '') {
-                            isBody = true;
-                            continue;
-                        }
-                        if (line.trim().startsWith(':')) continue;
-
-                        const colonIndex = line.indexOf(':');
-                        if (colonIndex > 0) {
-                            const key = line.substring(0, colonIndex).trim();
-                            const value = line.substring(colonIndex + 1).trim();
-                            if (key && value) {
-                                if (key.toLowerCase() === 'host') host = value;
-                                else headers[key] = value;
-                            }
-                        }
-                    } else {
-                        bodyLines.push(line);
-                    }
-                }
-
-                if (!host) throw new Error('Host header missing');
-
-                let url = path;
-                if (!path.startsWith('http')) {
-                    url = `${scheme}://${host}${path}`;
-                }
-
-                const body = bodyLines.join('\n');
-
-                const options = {
-                    method: method,
-                    headers: headers
-                };
-
-                if (method !== 'GET' && method !== 'HEAD') {
-                    options.body = body;
-                }
-
-                const response = await fetch(url, options);
-                const endTime = performance.now();
-                const responseBody = await response.text();
-                const responseSize = new TextEncoder().encode(responseBody).length;
-                const duration = `${(endTime - startTime).toFixed(0)}ms`;
+                const response = await sendRequest(parseRequest(requestContent, useHttps));
+                const duration = `${response.duration}ms`;
 
                 bulkResults[i] = {
                     requestContent: requestContent,
                     status: response.status,
                     statusText: response.statusText,
                     headers: response.headers,
-                    responseBody: responseBody,
-                    size: responseSize,
+                    responseBody: response.body,
+                    size: response.size,
                     duration: duration,
                     error: null
                 };
 
                 row.querySelector('.status-cell').textContent = `${response.status} ${response.statusText}`;
-                row.querySelector('.size-cell').textContent = formatBytes(responseSize);
+                row.querySelector('.size-cell').textContent = formatBytes(response.size);
                 row.querySelector('.time-cell').textContent = duration;
 
             } catch (error) {

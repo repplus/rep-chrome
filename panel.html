@@ -27,6 +27,11 @@
         <!-- Left Sidebar: Request List -->
         <div class="sidebar">
             <div class="sidebar-header">
+                <div class="sidebar-views" role="group" aria-label="View and scope">
+                    <button id="requests-view-btn" type="button" class="sidebar-view-btn">Requests</button>
+                    <button id="site-map-view-btn" type="button" class="sidebar-view-btn">Site map</button>
+                    <button id="scope-btn" type="button" class="sidebar-view-btn" title="Set the target scope">Scope: off</button>
+                </div>
                 <div class="search-container">
                     <!-- Primary Actions: Search and Most Used Buttons -->
                     <div class="search-input-wrapper">
@@ -192,6 +197,7 @@
                 <!-- Requests will be populated here -->
                 <div class="empty-state">Listening for requests...</div>
             </div>
+            <div id="site-map-tree" class="site-map-tree" role="tree" aria-label="Site map"></div>
         </div>
 
         <!-- Sidebar Resize Handle -->
@@ -199,6 +205,33 @@
 
         <!-- Main Content: Vertical Split (Top: Request/Response, Bottom: Bulk Replay) -->
         <div class="main-content">
+            <!-- Site Map Contents (visible in Site map view) -->
+            <div id="site-map-contents" class="site-map-contents">
+                <div class="site-map-contents-header">
+                    <span id="site-map-location" class="site-map-location"></span>
+                    <span id="site-map-summary" class="site-map-summary"></span>
+                    <label class="checkbox-row site-map-links-toggle" title="Show URLs found in responses that were not requested yet">
+                        <input type="checkbox" id="site-map-show-links"><span>Not requested</span>
+                    </label>
+                    <button id="site-map-contents-tab" type="button" class="site-map-tab">Contents</button>
+                    <button id="site-map-issues-tab" type="button" class="site-map-tab">Issues (0)</button>
+                </div>
+                <div class="site-map-table-wrapper">
+                    <table id="site-map-table" class="site-map-table">
+                        <thead><tr></tr></thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+                <div id="site-map-issues" class="site-map-table-wrapper" hidden>
+                    <table class="site-map-table">
+                        <thead><tr><th scope="col">Severity</th><th scope="col">Issue</th><th scope="col">Detail</th><th scope="col">Location</th><th scope="col">Requests</th></tr></thead>
+                        <tbody></tbody>
+                    </table>
+                    <p id="site-map-issues-empty" class="help-text site-map-issues-empty">No issues found in this branch. Checks are passive: nothing is sent.</p>
+                </div>
+            </div>
+            <div class="site-map-resize-handle"></div>
+
             <!-- Top Section: Request/Response Split View -->
             <div class="split-view-container">
                 <!-- Request Editor (Top/Left) -->
@@ -229,6 +262,12 @@
                                     </div>
                                 </div>
                             </div>
+                            <button id="access-control-btn" class="icon-btn" title="Test access control as other users">
+                                <svg viewBox="0 0 24 24" width="16" height="16">
+                                    <path d="M9 11a4 4 0 100-8 4 4 0 000 8zm0 2c-3 0-7 1.5-7 4.500V20h10v-2.500c0-1.5.8-2.9 2-3.900A14 14 0 009 13zm9-1a3 3 0 00-3 3v1h-1v6h8v-6h-1v-1a3 3 0 00-3-3zm-1.5 4v-1a1.5 1.5 0 013 0v1h-3z" fill="currentColor" />
+                                </svg>
+                            </button>
+                            <button id="jwt-btn" class="icon-btn jwt-btn" title="Edit a JWT in this request">JWT</button>
                             <button id="bulk-replay-btn" class="icon-btn"
                                 title="Bulk Replay - Mark parameters with § to start attack" disabled>
                                 <svg viewBox="0 0 24 24" width="16" height="16">
@@ -274,6 +313,7 @@
                         <button class="view-tab active" data-view="pretty" data-pane="request">Pretty</button>
                         <button class="view-tab" data-view="raw" data-pane="request">Raw</button>
                         <button class="view-tab" data-view="hex" data-pane="request">Hex</button>
+                        <button class="view-tab" data-view="graphql" data-pane="request" hidden>GraphQL</button>
                     </div>
                     <div class="pane-body">
                         <div class="editor-container">
@@ -287,6 +327,20 @@
                             </div>
                             <div id="req-view-hex" class="view-content" style="display: none;">
                                 <pre id="req-hex-display" class="hex-display"></pre>
+                            </div>
+                            <div id="req-view-graphql" class="view-content graphql-view" style="display: none;">
+                                <select id="graphql-operation" class="form-control" aria-label="Operation in this batch" hidden></select>
+                                <div class="graphql-bar">
+                                    <label for="graphql-query">Query</label>
+                                    <button id="graphql-format-btn" type="button" class="secondary-btn">Format</button>
+                                </div>
+                                <textarea id="graphql-query" class="form-control" spellcheck="false"></textarea>
+                                <label for="graphql-variables">Variables</label>
+                                <textarea id="graphql-variables" class="form-control" spellcheck="false"></textarea>
+                                <label for="graphql-name">Operation name</label>
+                                <input type="text" id="graphql-name" class="form-control" spellcheck="false" autocomplete="off">
+                                <p id="graphql-note" class="help-text"></p>
+                                <p id="graphql-error" class="form-error" role="alert"></p>
                             </div>
                         </div>
                         <div class="search-bar-container">
@@ -381,6 +435,7 @@
                         <button class="view-tab" data-view="json" data-pane="response">Json</button>
                         <button class="view-tab" data-view="preview" data-pane="response">Preview</button>
                     </div>
+                    <div id="send-info" class="send-info" role="status" hidden></div>
                     <div class="pane-body">
                         <div class="editor-container">
                             <div id="res-view-pretty" class="view-content active">
@@ -552,6 +607,7 @@
                 <div class="context-submenu-group">
                     <div class="context-submenu-header">JWT</div>
                     <div class="context-menu-item" data-action="jwt-decode">JWT Decode</div>
+                    <div class="context-menu-item" id="ctx-jwt-edit">Open in JWT Editor</div>
                 </div>
             </div>
         </div>
@@ -649,6 +705,138 @@
         </div>
     </div>
 
+    <!-- Site Map Context Menu -->
+    <div id="site-map-menu" class="site-map-menu" hidden>
+        <button type="button" data-action="copy-urls">Copy URLs in this branch</button>
+        <button type="button" data-action="test-access">Test access control…</button>
+        <button type="button" data-action="include" data-needs-branch>Include in scope…</button>
+        <button type="button" data-action="exclude" data-needs-branch>Exclude from scope…</button>
+        <button type="button" data-action="expand">Expand branch</button>
+        <button type="button" data-action="collapse">Collapse branch</button>
+    </div>
+
+    <!-- Scope Modal -->
+    <div id="scope-modal" class="modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3>Target scope</h3>
+                <button class="close-modal">&times;</button>
+            </div>
+            <div class="modal-body">
+                <label class="checkbox-row">
+                    <input type="checkbox" id="scope-enabled">
+                    <span>Limit rep+ to the target scope</span>
+                </label>
+                <p class="help-text">Out-of-scope requests are not captured, shown, sent, or shared with AI.</p>
+                <div class="form-group">
+                    <label for="scope-include">Include (one per line)</label>
+                    <textarea id="scope-include" class="form-control" rows="4" spellcheck="false"
+                        placeholder="example.com&#10;*.example.com"></textarea>
+                </div>
+                <div class="form-group">
+                    <label for="scope-exclude">Exclude (one per line)</label>
+                    <textarea id="scope-exclude" class="form-control" rows="4" spellcheck="false"
+                        placeholder="example.com/logout"></textarea>
+                    <p class="help-text">*.example.com covers subdomains, not example.com itself. Scheme, port and path are optional.</p>
+                </div>
+                <p id="scope-error" class="form-error" role="alert"></p>
+            </div>
+            <div class="modal-footer">
+                <button id="scope-save-btn" class="primary-btn">Save</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Access Control Modal -->
+    <div id="jwt-modal" class="modal">
+        <div class="modal-content jwt-content">
+            <div class="modal-header">
+                <h3>JWT editor</h3>
+                <button class="close-modal">&times;</button>
+            </div>
+            <div class="modal-body">
+                <select id="jwt-found" class="form-control" aria-label="Tokens in this request"></select>
+                <label for="jwt-token">Token</label>
+                <textarea id="jwt-token" class="form-control" rows="3" spellcheck="false"></textarea>
+                <fieldset id="jwt-editor">
+                    <div class="jwt-parts">
+                        <div>
+                            <label for="jwt-header">Header</label>
+                            <textarea id="jwt-header" class="form-control" rows="9" spellcheck="false"></textarea>
+                        </div>
+                        <div>
+                            <label for="jwt-payload">Payload</label>
+                            <textarea id="jwt-payload" class="form-control" rows="9" spellcheck="false"></textarea>
+                        </div>
+                    </div>
+                    <p id="jwt-times" class="help-text"></p>
+                    <label for="jwt-mode">Signature</label>
+                    <select id="jwt-mode" class="form-control">
+                        <option value="keep">Keep the original signature</option>
+                        <option value="none">No signature (alg: none)</option>
+                        <option value="HS256">Sign with a secret, HS256</option>
+                        <option value="HS384">Sign with a secret, HS384</option>
+                        <option value="HS512">Sign with a secret, HS512</option>
+                    </select>
+                    <div id="jwt-secret-row" hidden>
+                        <label for="jwt-secret">Secret</label>
+                        <textarea id="jwt-secret" class="form-control" rows="2" spellcheck="false"
+                            placeholder="Used exactly as typed. For key confusion (RS256 to HS256), paste the public key."></textarea>
+                        <label class="checkbox-row"><input type="checkbox" id="jwt-secret-base64"><span>The secret is Base64-encoded</span></label>
+                    </div>
+                    <label for="jwt-result">New token</label>
+                    <textarea id="jwt-result" class="form-control" rows="3" readonly></textarea>
+                </fieldset>
+                <p id="jwt-error" class="form-error" role="alert"></p>
+            </div>
+            <div class="modal-footer jwt-footer">
+                <span id="jwt-status" role="status"></span>
+                <button id="jwt-copy-btn" type="button" class="secondary-btn">Copy</button>
+                <button id="jwt-apply-btn" type="button" class="primary-btn">Apply to request</button>
+            </div>
+        </div>
+    </div>
+    <div id="access-control-modal" class="modal">
+        <div class="modal-content ac-content">
+            <div class="modal-header">
+                <h3>Access control test</h3>
+                <button class="close-modal">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p class="help-text">Each request is sent again as captured, then once per role with that role's headers in place of the original user's. Tokens are forgotten when DevTools closes.</p>
+                <div id="ac-roles"></div>
+                <button id="ac-add-role-btn" type="button" class="secondary-btn">Add role</button>
+                <div class="ac-options">
+                    <label class="checkbox-row"><input type="checkbox" id="ac-no-auth" checked><span>No auth</span></label>
+                    <label class="checkbox-row"><input type="checkbox" id="ac-unsafe"><span>Include methods that can change data</span></label>
+                    <label class="checkbox-row"><span>Delay (ms)</span><input type="number" id="ac-delay" class="form-control" value="300" min="0" step="100"></label>
+                </div>
+                <div id="ac-results" hidden>
+                    <div class="ac-table-wrapper">
+                        <table class="site-map-table"><thead></thead><tbody></tbody></table>
+                    </div>
+                    <div id="ac-detail"></div>
+                </div>
+            </div>
+            <div class="modal-footer ac-footer">
+                <span id="ac-summary"></span>
+                <span id="ac-message" role="status"></span>
+                <button id="ac-start-btn" type="button" class="primary-btn">Start</button>
+            </div>
+        </div>
+    </div>
+    <template id="ac-role-template">
+        <div class="ac-role">
+            <div class="ac-role-bar">
+                <input type="text" class="form-control ac-role-name" placeholder="Role name, e.g. User B" aria-label="Role name">
+                <button type="button" class="secondary-btn ac-role-current">Use selected request's</button>
+                <button type="button" class="secondary-btn ac-role-remove">Remove</button>
+            </div>
+            <textarea class="form-control ac-role-headers" rows="2" spellcheck="false" aria-label="Role headers"
+                placeholder="Cookie: session=...&#10;Authorization: Bearer ..."></textarea>
+        </div>
+    </template>
+
     <!-- Settings Modal -->
     <div id="settings-modal" class="modal">
         <div class="modal-content">
@@ -664,6 +852,7 @@
                         <option value="gemini">Google Gemini</option>
                         <option value="local">Local Model (Ollama)</option>
                     </select>
+                    <p class="help-text">Recognized cookies, tokens and passwords are replaced with labels such as REDACTED_COOKIE_1 before anything is sent to the AI. Other request and response data is sent as is.</p>
                 </div>
                 <div id="anthropic-settings" class="provider-settings">
                     <div class="form-group">
@@ -674,10 +863,9 @@
                     <div class="form-group">
                         <label for="anthropic-model">Model</label>
                         <select id="anthropic-model" class="form-control">
-                            <option value="claude-3-5-sonnet-20241022">Claude 3.5 Sonnet (Oct 2024)</option>
-                            <option value="claude-3-5-sonnet-20240620">Claude 3.5 Sonnet (Jun 2024)</option>
-                            <option value="claude-3-opus-20240229">Claude 3 Opus</option>
-                            <option value="claude-3-haiku-20240307">Claude 3 Haiku</option>
+                            <option value="claude-opus-5-6">Claude Opus 5.6</option>
+                            <option value="claude-sonnet-5-6">Claude Sonnet 5.6</option>
+                            <option value="claude-haiku-5-5">Claude Haiku 5.5</option>
                         </select>
                     </div>
                 </div>
@@ -923,6 +1111,7 @@
 
     <script src="lib/html2canvas.min.js"></script>
     <script src="lib/marked.min.js"></script>
+    <script src="lib/purify.min.js"></script>
     <script src="lib/diff.min.js"></script>
     <script src="lib/js-yaml.min.js"></script>
     <script type="module" src="js/main.js"></script>

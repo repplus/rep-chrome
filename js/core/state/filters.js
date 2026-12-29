@@ -5,6 +5,7 @@ export const filterState = {
     starFilterActive: false, // Whether star filter is active
     currentColorFilter: 'all', // all, red, green, blue, etc.
     currentSearchTerm: '',
-    useRegex: false
+    useRegex: false,
+    scope: { enabled: false, include: [], exclude: [] } // Target scope rules
 };
 

@@ -1,4 +1,6 @@
 // Background service worker
+importScripts('background-sender.js');
+
 const ports = new Set();
 const requestMap = new Map();
 
@@ -320,6 +322,7 @@ function parseRequestBody(requestBody) {
 function handleBeforeRequest(details) {
     if (ports.size === 0) return;
     if (details.url.startsWith('chrome-extension://')) return;
+    if (details.initiator === EXTENSION_ORIGIN) return; // Our own replays and AI calls
 
     requestMap.set(details.requestId, {
         requestId: details.requestId,

@@ -1,5 +1,6 @@
 // AI Suggestions Module - Attack vector analysis and suggestions
 import { getAISettings, streamExplanationWithSystem } from './core.js';
+import { errorHtml, renderMarkdown } from './render.js';
 
 /**
  * Handles AI attack surface analysis request
@@ -62,7 +63,7 @@ export async function handleAttackSurfaceAnalysis(
                     await new Promise(resolve => setTimeout(resolve, 1500));
                 }
             } catch (error) {
-                explanationContent.innerHTML = `<div style="color: var(--error-color); padding: 20px;">Error sending request: ${error.message}</div>`;
+                explanationContent.innerHTML = errorHtml(`Error sending request: ${error.message}`);
                 await new Promise(resolve => setTimeout(resolve, 2000));
                 hasResponse = false;
             }
@@ -115,16 +116,12 @@ Output must stay concise, structured, and actionable. Format as clear Markdown.`
             analysisPrompt,
             (text) => {
                 if (onTextUpdate) onTextUpdate(text);
-                if (typeof marked !== 'undefined') {
-                    explanationContent.innerHTML = marked.parse(text);
-                } else {
-                    explanationContent.innerHTML = `<pre style="white-space: pre-wrap; font-family: sans-serif;">${text}</pre>`;
-                }
+                explanationContent.innerHTML = renderMarkdown(text);
             },
             provider
         );
     } catch (error) {
-        explanationContent.innerHTML = `<div style="color: var(--error-color); padding: 20px;">Error: ${error.message}</div>`;
+        explanationContent.innerHTML = errorHtml(`Error: ${error.message}`);
     }
 }
 

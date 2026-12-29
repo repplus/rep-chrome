@@ -45,6 +45,7 @@ If you choose to use the AI-powered features (Request Explanation, Attack Vector
 - You must provide your own API keys (stored locally in your browser)
 - Your API keys are never shared with us
 - Request/response data is sent directly to the AI provider you choose
+- Before sending, rep+ replaces the cookies, tokens, passwords and API keys it recognizes with labels such as `REDACTED_COOKIE_1`. The real values stay in memory and are put back only when you apply a suggestion to the editor. Secrets in an unusual format, and other data such as names or emails, are not masked
 - We have no access to this data
 - Please review Anthropic's and Google's privacy policies for how they handle your data
 
