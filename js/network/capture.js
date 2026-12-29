@@ -20,18 +20,6 @@ export function setupNetworkListener(onRequestCaptured) {
         // Filter out data URLs or extension schemes
         if (!request.request.url.startsWith('http')) return;
 
-        // Filter out requests sent by rep+ extension (replayed requests)
-        // Check if request has our custom header
-        if (request.request.headers) {
-            const hasRepPlusHeader = request.request.headers.some(h => 
-                (h.name === 'X-Rep-Plus-Replay' || h.name.toLowerCase() === 'x-rep-plus-replay') && 
-                h.value === 'true'
-            );
-            if (hasRepPlusHeader) {
-                return; // Skip requests sent by our extension
-            }
-        }
-
         // Filter out Chrome extension requests
         // Extension IDs are 32-character alphanumeric strings
         const extensionIdPattern = /^[a-z]{32}$/i;
@@ -113,138 +101,41 @@ export function setupNetworkListener(onRequestCaptured) {
     });
 }
 
+/**
+ * Parse raw HTTP text from the editor. Nothing is dropped except HTTP/2 pseudo-headers.
+ * An absolute URL in the request line sets the server, so Host can differ from it.
+ * @returns {{ url: string, method: string, headers: Array<{name, value}>, body: string|null }}
+ */
 export function parseRequest(rawContent, useHttps) {
     const lines = rawContent.split('\n');
-    if (lines.length === 0) {
-        throw new Error('No content to send');
-    }
 
     // Parse Request Line
-    const requestLine = lines[0].trim();
-    const reqLineParts = requestLine.split(' ');
-    if (reqLineParts.length < 2) {
+    const [method, path] = lines[0].trim().split(/\s+/);
+    if (!method || !path) {
         throw new Error('Invalid Request Line. Format: METHOD PATH HTTP/1.1');
     }
 
-    const method = reqLineParts[0].toUpperCase();
-    const path = reqLineParts[1];
-
     // Split Headers and Body
-    let headers = {};
-    let bodyText = null;
-    let isBody = false;
-    let host = '';
+    const blankLine = lines.findIndex((line, i) => i > 0 && line.trim() === '');
+    const headerLines = lines.slice(1, blankLine === -1 ? undefined : blankLine);
+    const body = blankLine === -1 ? '' : lines.slice(blankLine + 1).join('\n');
 
-    for (let i = 1; i < lines.length; i++) {
-        const line = lines[i];
+    const headers = [];
+    for (const line of headerLines) {
+        const colonIndex = line.indexOf(':');
+        const name = line.substring(0, colonIndex).trim();
+        // No name: not a header, or an HTTP/2 pseudo-header such as ":path"
+        if (name) headers.push({ name, value: line.substring(colonIndex + 1).trim() });
+    }
 
-        if (!isBody) {
-            if (line.trim() === '') {
-                isBody = true;
-                continue;
-            }
-
-            // Skip HTTP/2 pseudo-headers (start with :)
-            if (line.trim().startsWith(':')) {
-                continue;
-            }
-
-            const colonIndex = line.indexOf(':');
-            if (colonIndex > 0) {
-                const key = line.substring(0, colonIndex).trim();
-                const value = line.substring(colonIndex + 1).trim();
-
-                if (key && value) {
-                    if (key.toLowerCase() === 'host') {
-                        host = value;
-                    } else {
-                        headers[key] = value;
-                    }
-                }
-            }
-        } else {
-            // Body content
-            if (bodyText === null) bodyText = line;
-            else bodyText += '\n' + line;
+    let url = path;
+    if (!/^https?:\/\//i.test(path)) {
+        const host = headers.find(h => h.name.toLowerCase() === 'host')?.value;
+        if (!host) {
+            throw new Error('Host header is missing!');
         }
+        url = `${useHttps ? 'https' : 'http'}://${host}${path.startsWith('/') ? '' : '/'}${path}`;
     }
 
-    if (!host) {
-        throw new Error('Host header is missing!');
-    }
-
-    const scheme = useHttps ? 'https' : 'http';
-    const url = `${scheme}://${host}${path}`;
-
-    // Filter out forbidden headers
-    const forbiddenHeaders = [
-        'accept-charset', 'accept-encoding', 'access-control-request-headers',
-        'access-control-request-method', 'connection', 'content-length',
-        'date', 'dnt', 'expect', 'host', 'keep-alive',
-        'origin', 'referer', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'via'
-    ];
-
-    const filteredHeaders = {};
-    for (const [key, value] of Object.entries(headers)) {
-        const lowerKey = key.toLowerCase();
-        const isForbidden = forbiddenHeaders.includes(lowerKey) ||
-            lowerKey.startsWith('sec-') ||
-            lowerKey.startsWith('proxy-');
-
-        if (!isForbidden) {
-            if (/^[a-zA-Z0-9\-_]+$/.test(key)) {
-                filteredHeaders[key] = value;
-            }
-        }
-    }
-
-    // Add cache-busting headers to prevent 304 Not Modified responses
-    // This ensures we always get fresh responses when replaying requests
-    filteredHeaders['Cache-Control'] = 'no-cache, no-store, must-revalidate';
-    filteredHeaders['Pragma'] = 'no-cache';
-    filteredHeaders['Expires'] = '0';
-    
-    // Remove conditional headers that might cause 304 responses
-    delete filteredHeaders['If-None-Match'];
-    delete filteredHeaders['If-Modified-Since'];
-    
-    const options = {
-        method: method,
-        headers: filteredHeaders,
-        mode: 'cors',
-        credentials: 'include',
-        cache: 'no-store' // Fetch API cache control
-    };
-
-    if (['POST', 'PUT', 'PATCH'].includes(method.toUpperCase()) && bodyText) {
-        options.body = bodyText;
-    }
-
-    return { url, options, method, filteredHeaders, bodyText };
-}
-
-export async function executeRequest(url, options) {
-    // Add a custom header to identify requests sent by rep+ extension
-    // This allows us to filter them out from being captured
-    if (!options.headers) {
-        options.headers = {};
-    }
-    options.headers['X-Rep-Plus-Replay'] = 'true';
-    
-    const startTime = performance.now();
-    const response = await fetch(url, options);
-    const endTime = performance.now();
-    const duration = (endTime - startTime).toFixed(0);
-
-    const responseBody = await response.text();
-    const size = new TextEncoder().encode(responseBody).length;
-
-    return {
-        status: response.status,
-        statusText: response.statusText,
-        headers: response.headers,
-        body: responseBody,
-        size: size,
-        duration: duration
-    };
+    return { url, method: method.toUpperCase(), headers, body: body || null };
 }

@@ -6,6 +6,10 @@ import { formatRawResponse } from '../../network/response-parser.js';
 import { handleSendRequest } from '../../network/handler.js';
 import { highlightHTTP } from '../../core/utils/network.js';
 import { elements } from '../../ui/main-ui.js';
+import { confirmAiScope } from '../scope/index.js';
+import { escapeHtml } from '../../core/utils/dom.js';
+import { renderMarkdown } from '../ai/render.js';
+import { restoreForRequest } from '../ai/redact.js';
 
 let chatHistory = [];
 let isStreaming = false;
@@ -410,6 +414,41 @@ function getConversationMessages() {
     return messages;
 }
 
+/**
+ * Prepare markdown text for parsing during streaming
+ * Handles incomplete code blocks by temporarily closing them for proper rendering
+ */
+function prepareMarkdownForStreaming(text) {
+    if (!text) return text;
+
+    // Count code block markers (```)
+    const codeBlockMatches = text.match(/```/g);
+    if (!codeBlockMatches) return text;
+
+    const codeBlockCount = codeBlockMatches.length;
+
+    // If odd number of ```, we have an unclosed code block
+    if (codeBlockCount % 2 === 1) {
+        // Find the last opening code block
+        const lastBacktickIndex = text.lastIndexOf('```');
+        const afterLastBacktick = text.substring(lastBacktickIndex + 3);
+
+        // Check if there's no closing ``` after the last opening
+        // This handles both cases:
+        // 1. Code block just started: ```javascript (no content yet)
+        // 2. Code block with content: ```javascript\nconst x = 1;
+        if (!afterLastBacktick.includes('```')) {
+            // Temporarily close the code block for rendering
+            // This ensures the markdown parser recognizes it as a code block
+            // Add a newline before closing if the content doesn't end with one
+            const needsNewline = afterLastBacktick.length > 0 && !afterLastBacktick.endsWith('\n');
+            return text + (needsNewline ? '\n' : '') + '```';
+        }
+    }
+
+    return text;
+}
+
 async function sendChatMessage(userMessage, loadingElement, onUpdate, onComplete, onError) {
     if (isStreaming) {
         onError('Please wait for the current message to complete.');
@@ -419,6 +458,11 @@ async function sendChatMessage(userMessage, loadingElement, onUpdate, onComplete
     const request = state.selectedRequest;
     if (!request) {
         onError('No request selected. Please select a request first.');
+        return;
+    }
+    
+    if (!confirmAiScope()) {
+        onError('This request is out of scope.');
         return;
     }
     
@@ -465,66 +509,16 @@ async function sendChatMessage(userMessage, loadingElement, onUpdate, onComplete
                 assistantResponse = text;
                 // Update the loading element with markdown if available
                 if (loadingElement) {
-                    if (window.marked && window.marked.parse) {
-                        try {
-                            // Prepare markdown for streaming (handle incomplete code blocks)
-                            const preparedText = prepareMarkdownForStreaming(text);
-                            // Always parse markdown during streaming to show rendered content
-                            const parsed = window.marked.parse(preparedText);
-                            if (parsed && typeof parsed === 'string') {
-                                loadingElement.innerHTML = parsed;
-                                // Apply syntax highlighting to code blocks if highlight.js is available
-                                if (window.hljs) {
-                                    loadingElement.querySelectorAll('pre code').forEach((block) => {
-                                        if (!block.classList.contains('hljs')) {
-                                            try {
-                                                window.hljs.highlightElement(block);
-                                            } catch (e) {
-                                                // Ignore highlighting errors during streaming
-                                            }
-                                        }
-                                    });
-                                }
-                            } else {
-                                // If parsing returns something unexpected, try direct parse
-                                loadingElement.innerHTML = window.marked.parse(text);
-                                if (window.hljs) {
-                                    loadingElement.querySelectorAll('pre code').forEach((block) => {
-                                        if (!block.classList.contains('hljs')) {
-                                            try {
-                                                window.hljs.highlightElement(block);
-                                            } catch (e) {
-                                                // Ignore highlighting errors
-                                            }
-                                        }
-                                    });
-                                }
-                            }
-                        } catch (e) {
-                            // If parsing fails, try without preparation
+                    // Prepare markdown for streaming (handle incomplete code blocks)
+                    loadingElement.innerHTML = renderMarkdown(prepareMarkdownForStreaming(text));
+                    if (window.hljs) {
+                        loadingElement.querySelectorAll('pre code').forEach((block) => {
                             try {
-                                loadingElement.innerHTML = window.marked.parse(text);
-                                if (window.hljs) {
-                                    loadingElement.querySelectorAll('pre code').forEach((block) => {
-                                        if (!block.classList.contains('hljs')) {
-                                            try {
-                                                window.hljs.highlightElement(block);
-                                            } catch (e) {
-                                                // Ignore highlighting errors
-                                            }
-                                        }
-                                    });
-                                }
-                            } catch (e2) {
-                                // Even on error, try to escape and show as HTML to avoid raw markdown
-                                const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                                loadingElement.innerHTML = escaped.replace(/\n/g, '<br>');
+                                window.hljs.highlightElement(block);
+                            } catch (e) {
+                                // Ignore highlighting errors during streaming
                             }
-                        }
-                    } else {
-                        // Marked not available - escape and show as HTML
-                        const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                        loadingElement.innerHTML = escaped.replace(/\n/g, '<br>');
+                        });
                     }
                 }
                 onUpdate(text);
@@ -810,17 +804,9 @@ export function setupLLMChat(elements) {
                         clearTimeout(loadingElement._copyButtonTimeout);
                         delete loadingElement._copyButtonTimeout;
                     }
-                    if (window.marked) {
-                        try {
-                            loadingElement.innerHTML = window.marked.parse(fullText);
-                            // Add copy buttons to code blocks after markdown is parsed (final update)
-                            addCopyButtonsToCodeBlocks(loadingElement);
-                        } catch (e) {
-                            loadingElement.textContent = fullText;
-                        }
-                    } else {
-                        loadingElement.textContent = fullText;
-                    }
+                    loadingElement.innerHTML = renderMarkdown(fullText);
+                    // Add copy buttons to code blocks after markdown is parsed (final update)
+                    addCopyButtonsToCodeBlocks(loadingElement);
                     
                     // Parse and apply modifications after message is complete
                     // Use the raw text (fullText) before markdown conversion
@@ -899,7 +885,11 @@ export function setupLLMChat(elements) {
                                 sendButton.title = 'Apply changes and send request immediately';
                                 
                                 sendButton.onclick = async () => {
-                                    if (applyRequestModification(suggestion)) {
+                                    const applied = applyRequestModification(suggestion);
+                                    if (applied === 'review') {
+                                        sendButton.textContent = 'Applied, not sent';
+                                        sendButton.disabled = true;
+                                    } else if (applied) {
                                         sendButton.textContent = '✓ Sending...';
                                         sendButton.disabled = true;
                                         sendButton.classList.add('applied');
@@ -1094,7 +1084,7 @@ export function setupLLMChat(elements) {
             label.className = 'llm-chat-reference-item';
             label.innerHTML = `
                 <input type="checkbox" value="${req.index}" ${referencedRequests.has(req.index) ? 'checked' : ''}>
-                <span>#${req.index + 1} ${req.method} ${req.path} (${req.messageCount} msgs)</span>
+                <span>#${req.index + 1} ${escapeHtml(req.method)} ${escapeHtml(req.path)} (${req.messageCount} msgs)</span>
             `;
             checkboxContainer.appendChild(label);
         });
@@ -1419,6 +1409,7 @@ export function setupLLMChat(elements) {
     }
     
     // Safely apply request modifications
+    // Returns 'review' when the user has to check the request before it is sent
     function applyRequestModification(suggestion) {
         console.log('LLM Chat: applyRequestModification called with:', suggestion);
         
@@ -1598,9 +1589,13 @@ export function setupLLMChat(elements) {
             }
             
             if (modified && newContent) {
+                // The AI only saw labels such as REDACTED_COOKIE_1, put the real values back
+                const restored = restoreForRequest(newContent, state.selectedRequest.request.url, currentContent);
+                if (restored.warning) addSystemMessage(restored.warning);
+                
                 // Apply with animation
-                applyRequestWithAnimation(newContent);
-                return true;
+                applyRequestWithAnimation(restored.text);
+                return restored.warning ? 'review' : true;
             }
         } catch (error) {
             console.error('Error applying request modification:', error);
@@ -1668,41 +1663,6 @@ export function setupLLMChat(elements) {
         console.log('LLM Chat: Request modification applied successfully');
     }
     
-    /**
-     * Prepare markdown text for parsing during streaming
-     * Handles incomplete code blocks by temporarily closing them for proper rendering
-     */
-    function prepareMarkdownForStreaming(text) {
-        if (!text) return text;
-        
-        // Count code block markers (```)
-        const codeBlockMatches = text.match(/```/g);
-        if (!codeBlockMatches) return text;
-        
-        const codeBlockCount = codeBlockMatches.length;
-        
-        // If odd number of ```, we have an unclosed code block
-        if (codeBlockCount % 2 === 1) {
-            // Find the last opening code block
-            const lastBacktickIndex = text.lastIndexOf('```');
-            const afterLastBacktick = text.substring(lastBacktickIndex + 3);
-            
-            // Check if there's no closing ``` after the last opening
-            // This handles both cases:
-            // 1. Code block just started: ```javascript (no content yet)
-            // 2. Code block with content: ```javascript\nconst x = 1;
-            if (!afterLastBacktick.includes('```')) {
-                // Temporarily close the code block for rendering
-                // This ensures the markdown parser recognizes it as a code block
-                // Add a newline before closing if the content doesn't end with one
-                const needsNewline = afterLastBacktick.length > 0 && !afterLastBacktick.endsWith('\n');
-                return text + (needsNewline ? '\n' : '') + '```';
-            }
-        }
-        
-        return text;
-    }
-
     /**
      * Add copy buttons to all code blocks in a container
      * Also applies syntax highlighting if highlight.js is available
@@ -1809,14 +1769,10 @@ export function setupLLMChat(elements) {
         messageDiv.className = `chat-message chat-message-assistant ${isLoading ? 'loading' : ''}`;
         
         // Support markdown rendering if marked is available
-        if (window.marked && text && !isLoading) {
-            try {
-                messageDiv.innerHTML = window.marked.parse(text);
-                // Add copy buttons to code blocks after markdown is parsed
-                addCopyButtonsToCodeBlocks(messageDiv);
-            } catch (e) {
-                messageDiv.textContent = text;
-            }
+        if (text && !isLoading) {
+            messageDiv.innerHTML = renderMarkdown(text);
+            // Add copy buttons to code blocks after markdown is parsed
+            addCopyButtonsToCodeBlocks(messageDiv);
         } else {
             messageDiv.textContent = text || (isLoading ? 'Thinking...' : '');
         }

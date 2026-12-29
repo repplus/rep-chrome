@@ -1,5 +1,6 @@
 // Multi-tab Capture Module
-import { actions } from '../core/state.js';
+import { state, actions } from '../core/state.js';
+import { isInScope } from '../core/utils/scope.js';
 import { events, EVENT_NAMES } from '../core/events.js';
 
 export function initMultiTabCapture() {
@@ -38,6 +39,7 @@ export function initMultiTabCapture() {
 
                     // Filter out non-HTTP requests
                     if (!req.url || !req.url.startsWith('http')) return;
+                    if (!isInScope(req.url, state.scope)) return;
 
                     // Filter out Chrome extension requests
                     // Extension IDs are 32-character alphanumeric strings

@@ -3,7 +3,7 @@ import { state, addToHistory } from '../core/state.js';
 import { elements } from '../ui/main-ui.js';
 import { events, EVENT_NAMES } from '../core/events.js';
 import { parseRequest } from './capture.js';
-import { sendRequest } from './request-sender.js';
+import { sendRequest, ensureSendPermission, buildRedirectRequest, toRawRequest } from './request-sender.js';
 import { formatRawResponse, getStatusClass } from './response-parser.js';
 import { formatBytes } from '../core/utils/format.js';
 import { renderDiff } from '../core/utils/misc.js';
@@ -29,14 +29,16 @@ export async function handleSendRequest() {
     events.emit(EVENT_NAMES.UI_UPDATE_HISTORY_BUTTONS);
 
     try {
-        const { url, options, method, filteredHeaders, bodyText } = parseRequest(rawContent, useHttps);
+        const request = parseRequest(rawContent, useHttps);
+        showSendInfo([]);
 
         elements.resStatus.textContent = 'Sending...';
         elements.resStatus.className = 'status-badge';
 
-        console.log('Sending request to:', url);
+        console.log('Sending request to:', request.url);
 
-        const result = await sendRequest(url, options);
+        const result = await sendRequest(request);
+        showSendInfo(result.notices, getRedirect(request, result));
 
         elements.resTime.textContent = `${result.duration}ms`;
         elements.resSize.textContent = formatBytes(result.size);
@@ -88,50 +90,83 @@ export async function handleSendRequest() {
     } catch (err) {
         console.error('Request Failed:', err);
 
-        // Check for missing permissions if it's a fetch error
-        if (err.message === 'Failed to fetch' || err.message.includes('NetworkError')) {
-            chrome.permissions.contains({
-                permissions: ['webRequest'],
-                origins: ['<all_urls>']
-            }, (hasPermissions) => {
-                if (!hasPermissions) {
-                    elements.resStatus.textContent = 'Permission Required';
-                    elements.resStatus.className = 'status-badge status-4xx';
-                    elements.resTime.textContent = '0ms';
-
-                    elements.rawResponseDisplay.innerHTML = `
-                        <div style="padding: 20px; text-align: center;">
-                            <h3 style="margin-top: 0;">Permission Required</h3>
-                            <p>To replay requests to any domain, Rep+ needs the <code>&lt;all_urls&gt;</code> permission.</p>
-                            <p>This permission is optional and only requested when you use this feature.</p>
-                            <button id="grant-perm-btn" class="primary-btn" style="margin-top: 10px;">Grant Permission & Retry</button>
-                        </div>
-                    `;
-                    elements.rawResponseDisplay.style.display = 'block';
-
-                    document.getElementById('grant-perm-btn').addEventListener('click', () => {
-                        chrome.permissions.request({
-                            permissions: ['webRequest'],
-                            origins: ['<all_urls>']
-                        }, (granted) => {
-                            if (granted) {
-                                handleSendRequest();
-                            } else {
-                                elements.rawResponseDisplay.innerHTML += '<p style="color: var(--error-color); margin-top: 10px;">Permission denied.</p>';
-                            }
-                        });
-                    });
-                    return;
-                }
-
-                // If permissions exist but still failed
-                showError(err);
-            });
+        if (err.code === 'permission') {
+            showPermissionRequest();
         } else {
             showError(err);
         }
     }
 }
+
+function showPermissionRequest() {
+    elements.resStatus.textContent = 'Permission Required';
+    elements.resStatus.className = 'status-badge status-4xx';
+    elements.resTime.textContent = '0ms';
+
+    elements.rawResponseDisplay.innerHTML = `
+        <div style="padding: 20px; text-align: center;">
+            <h3 style="margin-top: 0;">Permission Required</h3>
+            <p>To replay requests to any domain, Rep+ needs the <code>&lt;all_urls&gt;</code> permission.</p>
+            <p>This permission is optional and only requested when you use this feature.</p>
+            <button id="grant-perm-btn" class="primary-btn" style="margin-top: 10px;">Grant Permission & Retry</button>
+        </div>
+    `;
+    elements.rawResponseDisplay.style.display = 'block';
+
+    document.getElementById('grant-perm-btn').addEventListener('click', async () => {
+        if (await ensureSendPermission()) {
+            handleSendRequest();
+        } else {
+            elements.rawResponseDisplay.insertAdjacentHTML('beforeend',
+                '<p style="color: var(--error-color); margin-top: 10px;">Permission denied.</p>');
+        }
+    });
+}
+
+/**
+ * The request a redirect response points to, or null
+ */
+function getRedirect(request, result) {
+    const location = result.headers.find(h => h.name.toLowerCase() === 'location')?.value;
+    if (!location || result.status < 300 || result.status >= 400) return null;
+    try {
+        return buildRedirectRequest(request, result.status, location);
+    } catch (e) {
+        return null; // Not an HTTP address
+    }
+}
+
+/**
+ * Show what differs from the written request, and offer to follow a redirect
+ */
+function showSendInfo(notices, redirect = null) {
+    const info = document.getElementById('send-info');
+    info.replaceChildren(...notices.map(text => {
+        const line = document.createElement('div');
+        line.textContent = text;
+        return line;
+    }));
+
+    if (redirect) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'secondary-btn';
+        button.textContent = 'Follow redirect';
+        button.title = redirect.url;
+        button.addEventListener('click', () => {
+            const raw = toRawRequest(redirect);
+            elements.useHttpsCheckbox.checked = redirect.url.startsWith('https:');
+            events.emit(EVENT_NAMES.UI_UPDATE_REQUEST_CONTENT, { text: raw, highlighted: highlightHTTP(raw) });
+            handleSendRequest();
+        });
+        info.appendChild(button);
+    }
+    info.hidden = !info.hasChildNodes();
+}
+
+// The notes belong to the last sent request, not to the next selected one
+events.on(EVENT_NAMES.REQUEST_SELECTED, () => showSendInfo([]));
+events.on(EVENT_NAMES.UI_CLEAR_ALL, () => showSendInfo([]));
 
 function showError(err) {
     elements.resStatus.textContent = 'Error';

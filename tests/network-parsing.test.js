@@ -1,6 +1,6 @@
 // Tests for network parsing (request parsing, response formatting, export/import)
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { parseRequest, executeRequest } from '../js/network/capture.js';
+import { parseRequest } from '../js/network/capture.js';
 import { formatRawResponse, getStatusClass } from '../js/network/response-parser.js';
 import { exportRequests, importRequests } from '../js/ui/ui-utils.js';
 import { state, clearRequests, addRequest } from '../js/core/state.js';
@@ -10,6 +10,8 @@ const mockElements = {
   rawRequestInput: { innerText: '' },
   useHttpsCheckbox: { checked: false }
 };
+
+const header = (request, name) => request.headers.find(h => h.name === name)?.value;
 
 describe('Request Parsing', () => {
   it('should parse a simple GET request', () => {
@@ -21,9 +23,9 @@ Accept: application/json`;
 
     expect(result.method).toBe('GET');
     expect(result.url).toBe('http://example.com/api/users');
-    expect(result.filteredHeaders).toHaveProperty('Accept');
-    expect(result.filteredHeaders['Accept']).toBe('application/json');
-    expect(result.bodyText).toBeNull();
+    expect(header(result, 'Accept')).toBeDefined();
+    expect(header(result, 'Accept')).toBe('application/json');
+    expect(result.body).toBeNull();
   });
 
   it('should parse a POST request with body', () => {
@@ -37,8 +39,7 @@ Content-Type: application/json
 
     expect(result.method).toBe('POST');
     expect(result.url).toBe('http://example.com/api/login');
-    expect(result.bodyText).toBe('{"username":"user","password":"pass"}');
-    expect(result.options.body).toBe(result.bodyText);
+    expect(result.body).toBe('{"username":"user","password":"pass"}');
   });
 
   it('should use HTTPS when useHttps is true', () => {
@@ -50,7 +51,7 @@ Host: example.com`;
     expect(result.url).toBe('https://example.com/api/data');
   });
 
-  it('should filter forbidden headers', () => {
+  it('should keep headers that fetch cannot set', () => {
     const rawContent = `GET /api/data HTTP/1.1
 Host: example.com
 Connection: keep-alive
@@ -60,16 +61,14 @@ Custom-Header: value`;
 
     const result = parseRequest(rawContent, false);
 
-    // Forbidden headers should be filtered out
-    expect(result.filteredHeaders).not.toHaveProperty('Connection');
-    expect(result.filteredHeaders).not.toHaveProperty('Content-Length');
-    expect(result.filteredHeaders).not.toHaveProperty('Origin');
-    // Custom header should be kept
-    expect(result.filteredHeaders).toHaveProperty('Custom-Header');
-    expect(result.filteredHeaders['Custom-Header']).toBe('value');
+    expect(header(result, 'Connection')).toBeDefined();
+    expect(header(result, 'Content-Length')).toBeDefined();
+    expect(header(result, 'Origin')).toBeDefined();
+    expect(header(result, 'Custom-Header')).toBeDefined();
+    expect(header(result, 'Custom-Header')).toBe('value');
   });
 
-  it('should filter sec- and proxy- prefixed headers', () => {
+  it('should keep sec- and proxy- prefixed headers', () => {
     const rawContent = `GET /api/data HTTP/1.1
 Host: example.com
 Sec-Fetch-Dest: document
@@ -78,9 +77,9 @@ X-Custom-Header: value`;
 
     const result = parseRequest(rawContent, false);
 
-    expect(result.filteredHeaders).not.toHaveProperty('Sec-Fetch-Dest');
-    expect(result.filteredHeaders).not.toHaveProperty('Proxy-Authorization');
-    expect(result.filteredHeaders).toHaveProperty('X-Custom-Header');
+    expect(header(result, 'Sec-Fetch-Dest')).toBeDefined();
+    expect(header(result, 'Proxy-Authorization')).toBeDefined();
+    expect(header(result, 'X-Custom-Header')).toBeDefined();
   });
 
   it('should handle multi-line body', () => {
@@ -94,7 +93,7 @@ Line 3`;
 
     const result = parseRequest(rawContent, false);
 
-    expect(result.bodyText).toBe('Line 1\nLine 2\nLine 3');
+    expect(result.body).toBe('Line 1\nLine 2\nLine 3');
   });
 
   it('should throw error for missing host header', () => {
@@ -122,7 +121,7 @@ Authorization: Bearer token:with:colons`;
 
     const result = parseRequest(rawContent, false);
 
-    expect(result.filteredHeaders['Authorization']).toBe('Bearer token:with:colons');
+    expect(header(result, 'Authorization')).toBe('Bearer token:with:colons');
   });
 
   it('should skip HTTP/2 pseudo-headers', () => {
@@ -134,9 +133,9 @@ Accept: application/json`;
 
     const result = parseRequest(rawContent, false);
 
-    expect(result.filteredHeaders).not.toHaveProperty(':method');
-    expect(result.filteredHeaders).not.toHaveProperty(':path');
-    expect(result.filteredHeaders).toHaveProperty('Accept');
+    expect(header(result, ':method')).toBeUndefined();
+    expect(header(result, ':path')).toBeUndefined();
+    expect(header(result, 'Accept')).toBeDefined();
   });
 
   it('should include body for PUT and PATCH methods', () => {
@@ -149,10 +148,10 @@ Content-Type: application/json
     const result = parseRequest(putContent, false);
 
     expect(result.method).toBe('PUT');
-    expect(result.options.body).toBe('{"name":"John"}');
+    expect(result.body).toBe('{"name":"John"}');
   });
 
-  it('should not include body for GET method even if present', () => {
+  it('should keep a body written for GET', () => {
     const rawContent = `GET /api/data HTTP/1.1
 Host: example.com
 
@@ -161,8 +160,8 @@ some body content`;
     const result = parseRequest(rawContent, false);
 
     expect(result.method).toBe('GET');
-    // GET requests shouldn't have body in options
-    expect(result.options.body).toBeUndefined();
+    // The sender reports that the browser cannot send it
+    expect(result.body).toBe('some body content');
   });
 
   it('should normalize method to uppercase', () => {
@@ -191,7 +190,7 @@ Host: example.com`;
     const result = parseRequest(rawContent, false);
 
     expect(result.method).toBe('GET');
-    expect(Object.keys(result.filteredHeaders).length).toBe(0);
+    expect(result.headers).toEqual([{ name: 'Host', value: 'example.com' }]);
   });
 
   it('should handle special characters in URL path', () => {

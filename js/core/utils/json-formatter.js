@@ -1,4 +1,18 @@
 import { escapeHtml } from "./dom.js";
+import { hasLongNumber } from "./json-text.js";
+
+// A number shown as it was written, because JavaScript would round it
+class ExactNumber {
+    constructor(source) {
+        this.source = source;
+    }
+}
+
+function parseExact(body) {
+    if (!hasLongNumber(body)) return JSON.parse(body);
+    return JSON.parse(body, (key, value, context) =>
+        typeof value === 'number' && context?.source && String(value) !== context.source ? new ExactNumber(context.source) : value);
+}
 
 class JSONFormatter {
     constructor() {
@@ -11,7 +25,7 @@ class JSONFormatter {
         const warningBar = document.querySelector('#res-view-json .json-warning-bar');
         
         try {
-            const obj = JSON.parse(body);
+            const obj = parseExact(body);
             const container = document.createElement('div');
             container.className = 'json-formatter-container';
             // Add formatted content
@@ -37,6 +51,10 @@ class JSONFormatter {
     valueToHTML(value, depth) {
         if (value === null) {
             return `<span class="json-null">null</span>`;
+        }
+
+        if (value instanceof ExactNumber) {
+            return `<span class="json-number">${escapeHtml(value.source)}</span>`;
         }
 
         const type = typeof value;

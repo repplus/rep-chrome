@@ -2,6 +2,7 @@
 import { state } from '../core/state.js';
 import { getHostname, highlightHTTP } from '../core/utils/network.js';
 import { events, EVENT_NAMES } from '../core/events.js';
+import { isInScope } from '../core/utils/scope.js';
 import { selectRequest, switchRequestView, switchResponseView, toggleLayout, initPreviewControls, updatePreview } from './request-editor.js';
 import { generateHexView } from './hex-view.js';
 import { generateJsonView } from './json-view.js';
@@ -82,7 +83,7 @@ export function initUI() {
         // Get all requests for this domain (page group)
         const domainRequests = state.requests.filter((req, idx) => {
             const requestPageHostname = getHostname(req.pageUrl || req.request.url);
-            return requestPageHostname === domain;
+            return requestPageHostname === domain && isInScope(req.request.url, state.scope);
         });
 
         if (domainRequests.length === 0) {

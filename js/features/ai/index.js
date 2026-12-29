@@ -1,4 +1,5 @@
 // AI Integration Module - Main entry point and UI setup
+import { learnSecrets } from './redact.js';
 import { 
     getAISettings, 
     saveAISettings, 
@@ -9,6 +10,7 @@ import {
 import { handleAIExplanation } from './explain.js';
 import { handleAttackSurfaceAnalysis } from './suggestions.js';
 import { state } from '../../core/state.js';
+import { confirmAiScope } from '../scope/index.js';
 
 let lastAiMarkdown = '';
 let lastAiType = ''; // 'explain' or 'attack-analysis'
@@ -135,7 +137,7 @@ export function setupAIFeatures(elements) {
             return;
         }
 
-        const existingValue = currentModel || anthropicModelSelect.value || 'claude-3-5-sonnet-20241022';
+        const existingValue = currentModel || anthropicModelSelect.value || 'claude-opus-5-6';
 
         anthropicModelSelect.innerHTML = '';
         models.forEach(m => {
@@ -257,7 +259,7 @@ export function setupAIFeatures(elements) {
                 model = localModelInput ? localModelInput.value.trim() : '';
             } else {
                 key = anthropicApiKeyInput.value.trim();
-                model = anthropicModelSelect ? anthropicModelSelect.value : 'claude-3-5-sonnet-20241022';
+                model = anthropicModelSelect ? anthropicModelSelect.value : 'claude-opus-5-6';
             }
 
             if (key && (provider !== 'local' || model)) {
@@ -291,6 +293,7 @@ export function setupAIFeatures(elements) {
                 alert('Request is empty.');
                 return;
             }
+            if (!confirmAiScope()) return;
             const setLastAiTextWithType = (text) => setLastAiText(text, 'explain');
             handleAIExplanation("Explain this HTTP request:", content, explanationModal, explanationContent, settingsModal, setLastAiTextWithType);
         });
@@ -303,6 +306,8 @@ export function setupAIFeatures(elements) {
                 alert('Request is empty.');
                 return;
             }
+
+            if (!confirmAiScope()) return;
 
             // Get response content
             let responseContent = elements.rawResponseDisplay.innerText || '';
@@ -344,6 +349,9 @@ export function setupAIFeatures(elements) {
                 alert('Please select some text to explain.');
                 return;
             }
+            if (!confirmAiScope()) return;
+            // A selected token has no name next to it, so take the secrets from where it came from
+            learnSecrets(elements.rawRequestInput?.innerText, elements.rawResponseDisplay?.innerText);
             const prompt = `Explain this specific part of an HTTP request / response: \n\n"${selectedText}"\n\nProvide context on what it is, how it's used, and any security relevance.`;
             handleAIExplanation(prompt, "", explanationModal, explanationContent, settingsModal, setLastAiText);
             

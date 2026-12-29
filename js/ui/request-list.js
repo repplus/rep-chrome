@@ -3,6 +3,7 @@ import { state } from '../core/state.js';
 import { formatTime } from '../core/utils/format.js';
 import { escapeHtml } from '../core/utils/dom.js';
 import { getHostname } from '../core/utils/network.js';
+import { matchesFilters, hasRegexError } from '../core/utils/request-filter.js';
 import { events, EVENT_NAMES } from '../core/events.js';
 
 const STAR_ICON_FILLED = '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg>';
@@ -573,8 +574,8 @@ function renderDomainAttackSurface(pageContent, pageHostname) {
         `;
         categoryHeader.innerHTML = `
             <span class="category-toggle">▼</span>
-            <span>${groupData.icon}</span>
-            <span>${categoryName}</span>
+            <span>${escapeHtml(groupData.icon)}</span>
+            <span>${escapeHtml(categoryName)}</span>
             <span style="opacity: 0.6; margin-left: auto;">(${groupData.items.length})</span>
         `;
 
@@ -686,178 +687,14 @@ export function filterRequests() {
 
     const items = requestList.querySelectorAll('.request-item');
     let visibleCount = 0;
-    let regexError = false;
+    const regexError = hasRegexError(state);
 
     items.forEach((item, index) => {
         const request = state.requests[parseInt(item.dataset.index)];
         if (!request) return;
 
-        const url = request.request.url;
-        const urlLower = url.toLowerCase();
-        const method = request.request.method.toUpperCase();
-
-        // Extract hostname for domain-based search
-        const hostname = getHostname(url);
-        const hostnameLower = hostname.toLowerCase();
-
-        // Build searchable text from headers
-        let headersText = '';
-        let headersTextLower = '';
-        if (request.request.headers) {
-            request.request.headers.forEach(header => {
-                const headerLine = `${header.name}: ${header.value} `;
-                headersText += headerLine;
-                headersTextLower += headerLine.toLowerCase();
-            });
-        }
-
-        // Get request body if available
-        let bodyText = '';
-        let bodyTextLower = '';
-        if (request.request.postData && request.request.postData.text) {
-            bodyText = request.request.postData.text;
-            bodyTextLower = bodyText.toLowerCase();
-        }
-
-        // Prepare name for search (user-defined request label)
-        const name = (request.name && typeof request.name === 'string') ? request.name : '';
-        const nameLower = name.toLowerCase();
-
-        // Check search term
-        let matchesSearch = false;
-        if (state.currentSearchTerm === '') {
-            matchesSearch = true;
-        } else if (state.useRegex) {
-            try {
-                const regex = new RegExp(state.currentSearchTerm);
-                matchesSearch =
-                    regex.test(url) ||
-                    regex.test(method) ||
-                    regex.test(hostname) ||
-                    regex.test(headersText) ||
-                    regex.test(bodyText) ||
-                    regex.test(name);
-            } catch (e) {
-                if (!regexError) {
-                    regexError = true;
-                }
-                matchesSearch = false;
-            }
-        } else {
-            matchesSearch =
-                urlLower.includes(state.currentSearchTerm) ||
-                method.includes(state.currentSearchTerm.toUpperCase()) ||
-                hostnameLower.includes(state.currentSearchTerm) ||
-                headersTextLower.includes(state.currentSearchTerm) ||
-                bodyTextLower.includes(state.currentSearchTerm) ||
-                nameLower.includes(state.currentSearchTerm);
-        }
-
-        // Check filter
-        let matchesFilter = true;
-        
-        // Check if method filter is active (multi-select)
-        if (state.selectedMethods && state.selectedMethods.size > 0) {
-            // First check if the method itself is selected
-            const methodMatches = state.selectedMethods.has(method);
-            
-            // If XHR is selected, also check if request matches XHR criteria
-            let xhrMatches = false;
-            if (state.selectedMethods.has('XHR')) {
-                // XHR filter: exclude images, fonts, and text files based on Content-Type and extension
-                let contentType = '';
-                if (request.response && request.response.headers) {
-                    const ctHeader = request.response.headers.find(h =>
-                        h.name.toLowerCase() === 'content-type'
-                    );
-                    if (ctHeader) {
-                        contentType = ctHeader.value.toLowerCase();
-                    }
-                }
-
-                // Exclude image, font, and text content types
-                const excludeTypes = [
-                    'image/', 'font/', 'text/html', 'text/plain', 'text/xml',
-                    'application/font', 'application/x-font'
-                ];
-
-                const isExcludedByContentType = excludeTypes.some(type => contentType.includes(type));
-
-                // Also check by extension
-                const excludeExtensions = [
-                    '.jpg', '.jpeg', '.png', '.gif', '.svg', '.webp', '.ico', '.bmp',
-                    '.woff', '.woff2', '.ttf', '.eot', '.otf',
-                    '.txt', '.xml', '.html', '.htm'
-                ];
-                const isExcludedByExtension = excludeExtensions.some(ext => {
-                    return urlLower.endsWith(ext) || urlLower.includes(ext + '?');
-                });
-
-                xhrMatches = !isExcludedByContentType && !isExcludedByExtension;
-            }
-            
-            // Match if method is selected OR (XHR is selected AND request matches XHR criteria)
-            matchesFilter = methodMatches || xhrMatches;
-        } else if (state.currentFilter !== 'all') {
-            // Legacy single-select filter support (for backward compatibility)
-            if (state.currentFilter === 'starred') {
-                matchesFilter = request.starred;
-            } else if (state.currentFilter === 'XHR') {
-                // XHR filter: exclude images, fonts, and text files based on Content-Type and extension
-                let contentType = '';
-                if (request.response && request.response.headers) {
-                    const ctHeader = request.response.headers.find(h =>
-                        h.name.toLowerCase() === 'content-type'
-                    );
-                    if (ctHeader) {
-                        contentType = ctHeader.value.toLowerCase();
-                    }
-                }
-
-                // Exclude image, font, and text content types
-                const excludeTypes = [
-                    'image/', 'font/', 'text/html', 'text/plain', 'text/xml',
-                    'application/font', 'application/x-font'
-                ];
-
-                const isExcludedByContentType = excludeTypes.some(type => contentType.includes(type));
-
-                // Also check by extension
-                const excludeExtensions = [
-                    '.jpg', '.jpeg', '.png', '.gif', '.svg', '.webp', '.ico', '.bmp',
-                    '.woff', '.woff2', '.ttf', '.eot', '.otf',
-                    '.txt', '.xml', '.html', '.htm'
-                ];
-                const isExcludedByExtension = excludeExtensions.some(ext => {
-                    return urlLower.endsWith(ext) || urlLower.includes(ext + '?');
-                });
-
-                matchesFilter = !isExcludedByContentType && !isExcludedByExtension;
-            } else {
-                matchesFilter = method === state.currentFilter;
-            }
-        }
-
-        // Check star filter (independent, works with AND logic)
-        let matchesStar = true;
-        if (state.starFilterActive) {
-            matchesStar = request.starred === true;
-        }
-
-        // Check color filter
-        let matchesColor = true;
-        if (state.currentColorFilter !== 'all') {
-            matchesColor = request.color === state.currentColorFilter;
-        }
-
-        // Check timeline filter
-        let matchesTimeline = true;
-        if (state.timelineFilterTimestamp !== null) {
-            matchesTimeline = request.capturedAt <= state.timelineFilterTimestamp;
-        }
-
         // All filters work together with AND logic
-        if (matchesSearch && matchesFilter && matchesStar && matchesColor && matchesTimeline) {
+        if (matchesFilters(request, state)) {
             item.style.display = 'flex';
             visibleCount++;
         } else {

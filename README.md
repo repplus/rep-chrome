@@ -53,6 +53,8 @@ rep+ is a lightweight Chrome DevTools extension inspired by Burp Suite's Repeate
 - Capture every HTTP request and replay with modified method, headers, or body.
 - Multi-tab capture (optional permission) with visual indicators 🌍 and deduplication.
 - Clear workspace quickly; export/import requests as JSON for sharing or later reuse.
+- **JWT editor**: decode a token from the request, edit its claims, re-sign it (HS256/384/512), remove the signature or keep the old one. Runs locally.
+- **GraphQL view**: edit the query and variables of a GraphQL request separately; batches, GET and persisted queries are recognized. The Site map lists each operation under its endpoint.
 
 ### Organization & Filtering
 - Hierarchical grouping by page and domain (first-party prioritized).

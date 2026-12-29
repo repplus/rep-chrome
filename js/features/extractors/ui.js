@@ -1,5 +1,6 @@
 // Extractor UI Module
 import { escapeHtml, copyToClipboard, downloadCSV, downloadJSON } from '../../core/utils/dom.js';
+import { sendRequest } from '../../network/request-sender.js';
 
 // Helper to escape strings for single-quoted shell contexts (curl)
 function shellEscapeSingle(str) {
@@ -1849,12 +1850,13 @@ export function initExtractorUI() {
 
                     if (fetchFresh) {
                         try {
-                            const response = await fetch(req.request.url, {
+                            const response = await sendRequest({
+                                url: req.request.url,
                                 method: req.request.method,
-                                headers: req.request.headers.reduce((acc, h) => ({ ...acc, [h.name]: h.value }), {}),
-                                body: req.request.postData ? req.request.postData.text : undefined
+                                headers: req.request.headers.filter(h => !h.name.startsWith(':')),
+                                body: req.request.postData?.text || null
                             });
-                            content = await response.text();
+                            content = response.body;
                             status = response.status;
                         } catch (e) {
                             console.error('Fetch failed for', req.request.url, e);
